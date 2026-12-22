@@ -24,6 +24,16 @@ def check_config_conflicts(args: argparse.Namespace):
     fill_fixedpoint_update_config(args)
     fill_field_readout_config(args)
 
+    if args.model == "CloudMACE":
+        from mace_scf.electrostatics.cloudnet.options import cloud_training_options_from_stage, CloudModelOptions
+        args.cloud_options = CloudModelOptions.from_dict(ast.literal_eval(args.cloud_options))
+        if args.compute_stress or args.compute_polarizability or args.atomic_multipoles_max_l != 0:
+            raise ValueError("CloudMACE v1 is monopole-only without stress or polarizability")
+        for train_stage in args.train_schedule:
+            train_stage["cloud_training_options"] = cloud_training_options_from_stage(train_stage)
+    elif any("cloud_training_options" in stage for stage in args.train_schedule):
+        raise ValueError("cloud_training_options requires model=CloudMACE")
+
     if args.model == "FixedPoint":
         for train_stage in args.train_schedule:
             train_stage["fixed_point_training_options"] = (

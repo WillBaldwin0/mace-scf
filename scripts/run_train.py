@@ -1,3 +1,4 @@
+from mace_scf.data.cloud_inputs import atomic_data_class, add_cloud_keys
 import ast
 import json
 import logging
@@ -142,6 +143,8 @@ def main() -> None:
         info_keys=head_dict.get("info_keys", {}),
         arrays_keys=head_dict.get("arrays_keys", {}),
     )
+    if args.model == "CloudMACE":
+        add_cloud_keys(args.key_specification)
     logging.info("Using the key specifications to parse data:")
     logging.info(args.key_specification)
 
@@ -255,7 +258,7 @@ def main() -> None:
 
     # find most recent epoch
     start_epoch = 0
-    if args.restart_latest:
+    if args.restart_latest and args.model != "CloudMACE":
         for stage_number, train_stage in enumerate(args.train_schedule):
             checkpoint_handler_stage = tools.CheckpointHandler(
                 directory=args.checkpoints_dir,
@@ -327,7 +330,7 @@ def main() -> None:
 
         for name, subset in test_collections:
             test_sets[name] = [
-                mace_scf.data.ExtAtomicData.from_config(
+                atomic_data_class(args.model).from_config(
                     config, 
                     z_table=z_table, 
                     cutoff=args.r_max, 
@@ -351,7 +354,7 @@ def main() -> None:
 
     # training loop
     for stage_index, train_stage in enumerate(args.train_schedule):
-        if train_stage["end"] <= start_epoch:
+        if train_stage["end"] <= start_epoch and args.model != "CloudMACE":
             continue
         else:
             start_epoch = train_stage["start"]
@@ -364,6 +367,8 @@ def main() -> None:
             optimizer=optimizer,
             output_args=output_args,
             fixed_point_training_options=train_stage.get("fixed_point_training_options"),
+            cloud_training_options=train_stage.get("cloud_training_options"),
+            cloud_diagnostics_path=Path(args.results_dir) / (tag + "_" + stage_name + ".cloud.jsonl") if args.model == "CloudMACE" else None,
         )
         logging.info(f"Setting global learning rate to {train_stage['lr']}")
         for param_group in optimizer.param_groups:
@@ -379,7 +384,28 @@ def main() -> None:
             tag=tag+"_"+stage_name,
             keep=args.keep_checkpoints,
         )
-        if args.restart_latest:
+        cloud_checkpoint, cloud_resume_state = None, None
+        if args.model == "CloudMACE":
+            from mace_scf.electrostatics.cloudnet.checkpoint import CloudCheckpoint
+            cloud_metadata = {
+                "format_version": 1,
+                "cloud_training_options": make_jsonable(train_stage["cloud_training_options"]),
+                "cloud_model_options": make_jsonable(args.cloud_options),
+                "architecture": repr(model),
+                "sigma": args.atomic_multipoles_smearing_width,
+                "cutoff": args.r_max,
+                "stage": make_jsonable({k: v for k,v in train_stage.items() if k != "end"}),
+                "info_keys": args.key_specification.info_keys,
+                "arrays_keys": args.key_specification.arrays_keys,
+            }
+            cloud_checkpoint = CloudCheckpoint(Path(args.checkpoints_dir) / (tag + "_" + stage_name + ".cloud_resume.pt"), cloud_metadata, args.restart_latest)
+            cloud_resume_state = cloud_checkpoint.restore(model, optimizer, lr_scheduler, ema, device)
+            if cloud_resume_state is not None:
+                start_epoch = cloud_resume_state["epoch"] + 1
+                logging.info("Restored Cloudnet continuation after epoch %s", cloud_resume_state["epoch"])
+            if start_epoch > train_stage["end"]:
+                continue
+        elif args.restart_latest:
             latest_checkpoint_epoch = checkpoint_handler_stage.load_latest(
                 state=tools.CheckpointState(model, optimizer, lr_scheduler),
                 swa=False,
@@ -417,6 +443,8 @@ def main() -> None:
             debug_log_grad_summary=args.debug_log_grad_summary,
             debug_grad_log_frequency=args.wandb_watch_log_freq,
             wandb_watch=args.wandb_watch,
+            cloud_checkpoint=cloud_checkpoint,
+            cloud_resume_state=cloud_resume_state,
         )
 
     # Evaluation on test datasets
@@ -429,7 +457,7 @@ def main() -> None:
     if args.test_file is not None and args.test_file.endswith(".xyz"):
         for name, subset in test_collections:
             test_sets[name] = [
-                mace_scf.data.ExtAtomicData.from_config(
+                atomic_data_class(args.model).from_config(
                     config, 
                     z_table=z_table, 
                     cutoff=args.r_max, 
@@ -482,6 +510,8 @@ def main() -> None:
             optimizer=optimizer,
             output_args=output_args,
             fixed_point_training_options=train_stage.get("fixed_point_training_options"),
+            cloud_training_options=train_stage.get("cloud_training_options"),
+            cloud_diagnostics_path=Path(args.results_dir) / (tag + "_" + stage_name + ".cloud.jsonl") if args.model == "CloudMACE" else None,
         )
         checkpoint_handler_stage = tools.CheckpointHandler(
             directory=args.checkpoints_dir,
@@ -529,6 +559,15 @@ def main() -> None:
                 model = model.to("cpu")
             torch.save(model, model_path)
             torch.save(model, Path(args.model_dir) / (args.name + "_" + stage_name + ".model"))
+            if args.model == "CloudMACE":
+                metadata = {
+                    "format_version": 1,
+                    "cloud_training_options": make_jsonable(train_stage["cloud_training_options"]),
+                    "info_keys": args.key_specification.info_keys,
+                    "arrays_keys": args.key_specification.arrays_keys,
+                }
+                for saved_path in (model_path, Path(args.model_dir) / (args.name + "_" + stage_name + ".model")):
+                    saved_path.with_suffix(".cloud.json").write_text(json.dumps(metadata, indent=2) + "\n")
             stages_with_models.append((train_stage, stage_tag))
 
     if rank == 0 and args.scf_convergence_summary:

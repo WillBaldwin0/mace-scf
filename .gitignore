@@ -27,9 +27,12 @@ docs/_build/
 slurm*.out
 experiments/
 *.sh
+!examples/cloudnet/initialize.sh
+!examples/cloudnet/train.sh
 md_test/
 logs/
 wandb/
 results/
 experiments/
 checkpoints/
+examples/cloudnet/runs/

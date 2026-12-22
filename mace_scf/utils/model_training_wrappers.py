@@ -31,9 +31,13 @@ def make_model_wrapper(
     optimizer: torch.optim.Optimizer,
     output_args: Dict[str, bool],
     fixed_point_training_options: FixedPointTrainingOptions = None,
+    cloud_training_options=None,
+    cloud_diagnostics_path=None,
 ):
     model_class = model.__class__.__name__
 
+    if model_class == "CloudMACE":
+        return CloudWrapper(optimizer, output_args, cloud_training_options, cloud_diagnostics_path)
     if model_class in ["MACE", "ScaleShiftMACE"]:
         return DefaultModelWrapper(
             optimizer=optimizer,
@@ -65,6 +69,66 @@ def make_model_wrapper(
         )
     else:
         raise ValueError(f"Model class {model_class} does not have a wrapper class")
+
+
+class CloudWrapper:
+    """Explicit per-stage solve policy, including the complete EMA solve scope."""
+
+    def __init__(self, optimizer, output_args, training_options, diagnostics_path=None):
+        from mace_scf.electrostatics.cloudnet.options import CloudTrainingOptions
+        from mace_scf.electrostatics.cloudnet.runner import CloudRunner
+        if training_options is None:
+            raise ValueError("CloudMACE requires explicit cloud_training_options")
+        if any(output_args.get(key, False) for key in ("virials", "stress", "polarizability")):
+            raise ValueError("CloudMACE v1 supports energy, forces, charges and dipole")
+        self.training_options = CloudTrainingOptions.from_dict(training_options)
+        self.runner = CloudRunner(self.training_options)
+        self.optimizer, self.output_args = optimizer, output_args
+        self.diagnostics_path = diagnostics_path
+
+    def _record(self, record, batch_dict):
+        if self.diagnostics_path is None:
+            return
+        import json
+        from pathlib import Path
+        path = Path(self.diagnostics_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        retain_geometry = True
+        if self.training_options.diagnostics == "summary" and "error" not in record:
+            compact = []
+            for entry in record.get("diagnostics", []):
+                entry = {k: v for k, v in entry.items() if k not in ("energies", "step_sizes", "initialization")}
+                entry["solve_attempts"] = [
+                    {k: v for k, v in attempt.items() if k not in ("energies", "step_sizes")}
+                    for attempt in entry.get("solve_attempts", [])]
+                compact.append(entry)
+            record["diagnostics"] = compact
+            retain_geometry = any(d.get("restart_count", 0) for d in compact)
+        if retain_geometry:
+            record.update(positions=batch_dict["positions"].detach().cpu().tolist(), ptr=batch_dict["ptr"].cpu().tolist())
+        with path.open("a") as stream:
+            stream.write(json.dumps(record) + "\n")
+
+    def __call__(self, model, batch_dict, training=False, ema=None):
+        if training:
+            for parameter in model.parameters():
+                parameter.requires_grad_(True)
+        rng_state = model.get_extra_state()
+        parameter_context = ema.average_parameters() if ema is not None and not training else nullcontext()
+        try:
+            with parameter_context:
+                result = self.runner.evaluate(model, batch_dict, training, self.output_args.get("forces", True))
+                if self.diagnostics_path is not None:
+                    record = dict(training=training, diagnostics=result["cloud_diagnostics"], energy=result["energy"].detach().cpu().tolist(), terms={k: v.detach().cpu().tolist() for k,v in result["cloud_terms"].items()})
+                    self._record(record, batch_dict)
+                return result
+        except RuntimeError as error:
+            self._record(dict(training=training, error=str(error), diagnostics=getattr(error, "cloud_diagnostics", None), rng_before=rng_state, rng_after=model.get_extra_state()), batch_dict)
+            raise
+        finally:
+            # Validation must not consume the next training initialization.
+            if not training:
+                model.set_extra_state(rng_state)
 
 
 class FixedPointWrapper:

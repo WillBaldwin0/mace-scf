@@ -115,6 +115,8 @@ def train(
     debug_log_grad_summary: bool = False,
     debug_grad_log_frequency: Optional[int] = None,
     wandb_watch: str = "off",
+    cloud_checkpoint=None,
+    cloud_resume_state=None,
 ):
     lowest_loss = np.inf
     valid_loss = np.inf
@@ -127,9 +129,15 @@ def train(
     model_to_train = model if distributed_model is None else distributed_model
     epoch = start_epoch
     opt_step = 0
+    if cloud_resume_state is not None:
+        lowest_loss = cloud_resume_state['lowest_loss']
+        valid_loss = cloud_resume_state['valid_loss']
+        patience_counter = cloud_resume_state['patience_counter']
+        opt_step = cloud_resume_state['opt_step']
     while epoch <= end_epoch:
-        if epoch > start_epoch:
+        if epoch > start_epoch or cloud_resume_state is not None:
             lr_scheduler.step(metrics=valid_loss)
+        cloud_resume_state = None
 
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
@@ -279,6 +287,8 @@ def train(
                         keep_last = False or save_all_checkpoints
         if train_sampler is not None:
             torch.distributed.barrier()
+        if cloud_checkpoint is not None:
+            cloud_checkpoint.save(model, optimizer, lr_scheduler, ema, dict(epoch=epoch, lowest_loss=lowest_loss, valid_loss=valid_loss, patience_counter=patience_counter, opt_step=opt_step))
         epoch += 1
 
     logging.info("Training complete")
@@ -489,11 +499,10 @@ def evaluate(
             param.requires_grad_(False)
             param.grad = None
 
-        # avoid memory leaks
-        for key in output:
-            if isinstance(output[key], torch.Tensor):
-                output[key] = output[key].detach()
-        
+        # Metrics consume tensor observables. Runtime diagnostics are recorded
+        # by the wrapper and may contain nested lists/dictionaries.
+        output = {key: value.detach() if isinstance(value, torch.Tensor) else value
+                  for key, value in output.items() if value is None or isinstance(value, torch.Tensor)}
         batch = batch.cpu()
         output = tensor_dict_to_device(output, device=torch.device("cpu"))
 

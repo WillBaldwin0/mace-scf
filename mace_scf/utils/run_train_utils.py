@@ -123,6 +123,15 @@ def build_model(
             use_linear_final_readout=args.use_linear_final_readout,
             pbc_handling=args.electrostatic_pbc_method,
         )
+    elif args.model == "CloudMACE":
+        from mace_scf.electrostatics.cloudnet import CloudMACE
+        model = CloudMACE(
+            **model_config,
+            interaction_cls_first=mace.modules.interaction_classes[args.interaction_first],
+            cloud_options=args.cloud_options,
+            atomic_multipoles_smearing_width=args.atomic_multipoles_smearing_width,
+            use_linear_final_readout=args.use_linear_final_readout,
+        )
     elif args.model == "LocalSplitCharges":
         formal_charges = ast.literal_eval(args.atomic_formal_charges)
         assert args.formal_charges_from_data or len(formal_charges) == len(z_table)
@@ -264,6 +273,8 @@ def get_param_options(model, args):
         betas=(args.beta, args.beta_two),
     )
 
+    if args.model == "CloudMACE":
+        param_options["params"].append({"name": "cloud_energy", "params": model.cloud_energy.parameters(), "weight_decay": 0.0})
     if args.model == "LocalSplitCharges":
         param_options["params"].append(
             {

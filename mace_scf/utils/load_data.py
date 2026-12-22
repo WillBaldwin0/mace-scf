@@ -1,3 +1,4 @@
+from mace_scf.data.cloud_inputs import atomic_data_class, add_cloud_keys
 
 from typing import Dict, Iterable, Tuple
 
@@ -228,7 +229,7 @@ def load_train_valid_sets_from_xyz(args: argparse.Namespace,  config_type_weight
     )
 
     train_set = [
-        mace_scf.data.ExtAtomicData.from_config(
+        atomic_data_class(args.model).from_config(
             config, 
             z_table=z_table, 
             cutoff=args.r_max, 
@@ -238,7 +239,7 @@ def load_train_valid_sets_from_xyz(args: argparse.Namespace,  config_type_weight
     ]
    
     valid_set = [
-        mace_scf.data.ExtAtomicData.from_config(
+        atomic_data_class(args.model).from_config(
             config, 
             z_table=z_table, 
             cutoff=args.r_max, 

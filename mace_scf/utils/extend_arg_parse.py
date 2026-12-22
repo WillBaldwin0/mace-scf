@@ -268,6 +268,7 @@ def extended_arg_parser() -> argparse.ArgumentParser:
         "--model",
         choices=[
             "ScaleShiftMACE",
+            "CloudMACE",
             "MACE",
             "LocalSplitCharges",
             "FixedPoint",
@@ -284,6 +285,8 @@ def extended_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default="schedulefree",
     )
+
+    parser.add_argument("--cloud_options", type=str, default="{}", help="Cloud model functional and effective nuclear charge options")
 
     # QEq arguments
     parser.add_argument(

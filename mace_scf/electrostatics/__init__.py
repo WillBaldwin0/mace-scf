@@ -15,3 +15,10 @@ from .fixed_point_state import (
 )
 from .fixed_point_runner import FixedPointSCFRunner
 from .qeq import MACEQEq
+
+
+def __getattr__(name):
+    if name == "CloudMACE":
+        from .cloudnet import CloudMACE
+        return CloudMACE
+    raise AttributeError(name)
